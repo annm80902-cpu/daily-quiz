@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>DailyQuiz</title>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+
+  <!-- ██████████████████████████████████████████
+       REPLACE THESE WITH YOUR OWN FIREBASE CONFIG
+       Get them from: Firebase Console > Project Settings > General > Your Apps
+  ████████████████████████████████████████████ -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import {
+      getFirestore, doc, setDoc, onSnapshot, collection, getDocs, deleteDoc
+    } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    // ---- YOUR FIREBASE CONFIG GOES HERE ----
+    const firebaseConfig = {
+      apiKey:            "AIzaSyB6qTkz-g61LlFnHJ2j7aAfkn1vPAo2GZc",
+      authDomain:        "daily-quiz-1b38b.firebaseapp.com",
+      projectId:         "daily-quiz-1b38b",
+      storageBucket:     "daily-quiz-1b38b.firebasestorage.app",
+      messagingSenderId: "427828654172",
+      appId:             "1:427828654172:web:1cd87682a89591ae457699"
+    };
+    // -----------------------------------------
+
+    const app = initializeApp(firebaseConfig);
+    const db  = getFirestore(app);
+
+    // ── helpers ──────────────────────────────────────────────
+    function todayKey() {
+      return new Date().toISOString().split("T")[0];
+    }
+
+    // ── STUDENT STATE ─────────────────────────────────────────
+    let questions      = [];
+    let currentIndex   = 0;
+    let score          = 0;
+    let answered       = false;
+    let selected       = null;
+    let quizFinished   = false;
+
+    // ── REAL-TIME LISTENER ────────────────────────────────────
+    function startListener() {
+      const ref = doc(db, "quizzes", todayKey());
+      onSnapshot(ref, (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          questions    = data.questions || [];
+          currentIndex = 0;
+          score        = 0;
+          answered     = false;
+          selected     = null;
+          quizFinished = false;
+          renderQuiz();
+          showEl("quiz-screen");
+          hideEl("empty-screen");
+        } else {
+          questions = [];
+          renderEmpty();
+        }
+      }, (err) => {
+        console.error("Firestore error:", err);
+        renderEmpty("Connection error. Check your Firebase config.");
+      });
+    }
+
+    // ── RENDER QUIZ ──────────────────────────────────────────
+    function renderQuiz() {
+      if (quizFinished || questions.length === 0) { renderResults(); return; }
+      const q = questions[currentIndex];
+      if (!q) { renderResults(); return; }
+
+      document.getElementById("q-counter").textContent =
+        `Q ${currentIndex + 1} / ${questions.length}`;
+      document.getElementById("q-text").textContent = q.question;
+
+      const progress = ((currentIndex) / questions.length) * 100;
+      document.getElementById("progress-bar").style.width = progress + "%";
+
+      const grid = document.getElementById("options-grid");
+      grid.innerHTML = "";
+      (q.options || []).forEach((opt, i) => {
+        const btn = document.createElement("button");
+        btn.className = "opt-btn";
+        btn.innerHTML = `<span class="opt-letter">${String.fromCharCode(65+i)}</span><span class="opt-text">${opt}</span>`;
+        btn.onclick = () => handleAnswer(opt, btn, q.answer);
+        grid.appendChild(btn);
+      });
+
+      const nb = document.getElementById("next-btn");
+      nb.style.display = "none";
+      answered = false;
+      selected = null;
+    }
+
+    function handleAnswer(chosen, btn, correct) {
+      if (answered) return;
+      answered = true;
+      selected = chosen;
+
+      const allBtns = document.querySelectorAll(".opt-btn");
+      allBtns.forEach(b => {
+        b.disabled = true;
+        const txt = b.querySelector(".opt-text").textContent;
+        if (txt === correct) b.classList.add("correct");
+        if (txt === chosen && chosen !== correct) b.classList.add("wrong");
+      });
+
+      if (chosen === correct) score++;
+      document.getElementById("next-btn").style.display = "flex";
+    }
+
+    function renderResults() {
+      hideEl("quiz-screen");
+      showEl("result-screen");
+      const pct = questions.length > 0 ? Math.round((score / questions.length) * 100) : 0;
+      document.getElementById("score-pct").textContent  = pct + "%";
+      document.getElementById("score-frac").textContent = `${score} / ${questions.length} correct`;
+      const msg = pct >= 80 ? "Outstanding!" : pct >= 60 ? "Good Work!" : pct >= 40 ? "Keep Practicing" : "Try Again!";
+      document.getElementById("score-msg").textContent = msg;
+    }
+
+    function renderEmpty(msg) {
+      hideEl("quiz-screen");
+      hideEl("result-screen");
+      showEl("empty-screen");
+      document.getElementById("empty-msg").textContent =
+        msg || "No quiz is scheduled for today. Check back tomorrow!";
+    }
+
+    // ── ADMIN STATE ──────────────────────────────────────────
+    const ADMIN_PASS = "admin1234"; // change this
+    let adminQs      = [];
+    let editDate     = todayKey();
+
+    function adminLogin() {
+      const p = document.getElementById("admin-pass-input").value;
+      if (p === ADMIN_PASS) {
+        hideEl("admin-login");
+        showEl("admin-panel");
+        loadAdminDate(editDate);
+      } else {
+        document.getElementById("pass-err").textContent = "Incorrect password.";
+      }
+    }
+
+    async function loadAdminDate(dateStr) {
+      editDate = dateStr;
+      document.getElementById("admin-date-display").textContent = dateStr;
+      const ref  = doc(db, "quizzes", dateStr);
+      const snap = await getDocs(collection(db, "quizzes"));
+      // use onSnapshot-like load for the specific doc
+      const docSnap = await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js")
+        .then(m => m.getDoc(ref));
+      adminQs = docSnap.exists() ? (docSnap.data().questions || []) : [];
+      renderAdminQList();
+    }
+
+    function renderAdminQList() {
+      const list = document.getElementById("admin-q-list");
+      list.innerHTML = "";
+      if (adminQs.length === 0) {
+        list.innerHTML = `<p class="no-q-msg">No questions yet for this date.</p>`;
+        return;
+      }
+      adminQs.forEach((q, i) => {
+        const card = document.createElement("div");
+        card.className = "admin-q-card";
+        card.innerHTML = `
+          <div class="admin-q-top">
+            <span class="admin-q-num">Q${i+1}</span>
+            <button class="del-q-btn" data-index="${i}">Remove</button>
+          </div>
+          <p class="admin-q-text">${q.question}</p>
+          <div class="admin-q-opts">
+            ${q.options.map((o,oi) =>
+              `<span class="admin-opt ${o === q.answer ? 'is-answer' : ''}">
+                ${String.fromCharCode(65+oi)}. ${o}${o===q.answer?' (answer)':''}
+              </span>`
+            ).join('')}
+          </div>`;
+        list.appendChild(card);
+      });
+      list.querySelectorAll(".del-q-btn").forEach(btn => {
+        btn.onclick = () => {
+          adminQs.splice(parseInt(btn.dataset.index), 1);
+          renderAdminQList();
+        };
+      });
+    }
+
+    async function saveQuizToFirebase() {
+      if (adminQs.length === 0) {
+        showToast("Add at least one question first.", "warn"); return;
+      }
+      try {
+        await setDoc(doc(db, "quizzes", editDate), { questions: adminQs });
+        showToast(`Quiz saved for ${editDate}!`, "ok");
+      } catch(e) {
+        showToast("Save failed: " + e.message, "err");
+      }
+    }
+
+    async function deleteQuizFromFirebase() {
+      if (!confirm(`Delete quiz for ${editDate}?`)) return;
+      try {
+        await deleteDoc(doc(db, "quizzes", editDate));
+        adminQs = [];
+        renderAdminQList();
+        showToast(`Quiz for ${editDate} deleted.`, "ok");
+      } catch(e) {
+        showToast("Delete failed: " + e.message, "err");
+      }
+    }
+
+    function addQuestionFromForm() {
+      const qText = document.getElementById("new-q-text").value.trim();
+      const opts  = [
+        document.getElementById("opt-a").value.trim(),
+        document.getElementById("opt-b").value.trim(),
+        document.getElementById("opt-c").value.trim(),
+        document.getElementById("opt-d").value.trim(),
+      ].filter(Boolean);
+      const ans   = document.getElementById("correct-ans").value.trim();
+
+      if (!qText)               { showToast("Enter a question.", "warn"); return; }
+      if (opts.length < 2)      { showToast("Add at least 2 options.", "warn"); return; }
+      if (!opts.includes(ans))  { showToast("Correct answer must match one of the options exactly.", "warn"); return; }
+
+      adminQs.push({ question: qText, options: opts, answer: ans });
+      renderAdminQList();
+      clearForm();
+      showToast("Question added!", "ok");
+    }
+
+    function clearForm() {
+      ["new-q-text","opt-a","opt-b","opt-c","opt-d","correct-ans"]
+        .forEach(id => { document.getElementById(id).value = ""; });
+    }
+
+    // ── UI UTILS ──────────────────────────────────────────────
+    function showEl(id) { document.getElementById(id).style.display = ""; }
+    function hideEl(id) { document.getElementById(id).style.display = "none"; }
+
+    function showToast(msg, type) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.className   = "toast show " + type;
+      setTimeout(() => { t.className = "toast"; }, 3000);
+    }
+
+    function switchTab(tab) {
+      const tabs = ["student-view","admin-view"];
+      tabs.forEach(t => {
+        const el = document.getElementById(t);
+        el.style.display = t === tab ? "" : "none";
+      });
+      document.querySelectorAll(".nav-tab").forEach(b => {
+        b.classList.toggle("active", b.dataset.tab === tab);
+      });
+      if (tab === "student-view" && questions.length === 0 && !quizFinished) {
+        startListener();
+      }
+    }
+
+    // ── GLOBAL BINDINGS ───────────────────────────────────────
+    window.addEventListener("DOMContentLoaded", () => {
+      startListener();
+
+      document.getElementById("next-btn").onclick = () => {
+        currentIndex++;
+        if (currentIndex >= questions.length) {
+          quizFinished = true;
+          renderResults();
+        } else {
+          renderQuiz();
+        }
+      };
+
+      document.getElementById("retry-btn").onclick = () => {
+        currentIndex = 0; score = 0; quizFinished = false;
+        showEl("quiz-screen"); hideEl("result-screen");
+        renderQuiz();
+      };
+
+      document.getElementById("admin-login-btn").onclick = adminLogin;
+      document.getElementById("admin-pass-input").addEventListener("keyup", e => {
+        if (e.key === "Enter") adminLogin();
+      });
+
+      document.getElementById("add-q-btn").onclick   = addQuestionFromForm;
+      document.getElementById("save-quiz-btn").onclick = saveQuizToFirebase;
+      document.getElementById("delete-quiz-btn").onclick = deleteQuizFromFirebase;
+
+      document.getElementById("admin-date-picker").addEventListener("change", e => {
+        loadAdminDate(e.target.value);
+      });
+      document.getElementById("admin-date-picker").value = todayKey();
+
+      document.querySelectorAll(".nav-tab").forEach(btn => {
+        btn.onclick = () => switchTab(btn.dataset.tab);
+      });
+    });
+  </script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:       #0b0c10;
+      --surface:  #13151b;
+      --surface2: #1c1f28;
+      --border:   #2a2d38;
+      --accent:   #f5c518;
+      --accent2:  #e05c5c;
+      --green:    #3ecf8e;
+      --text:     #e8eaf0;
+      --muted:    #7a7f94;
+      --font-h:   'Bebas Neue', sans-serif;
+      --font-b:   'DM Sans', sans-serif;
+      --font-m:   'DM Mono', monospace;
+      --radius:   12px;
+    }
+
+    html, body {
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-b);
+      font-size: 16px;
+      line-height: 1.6;
+    }
+
+    /* ── GRAIN OVERLAY ── */
+    body::before {
+      content: "";
+      position: fixed; inset: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+      pointer-events: none;
+      z-index: 999;
+      opacity: .4;
+    }
+
+    /* ── LAYOUT ── */
+    .app-wrapper {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 0 16px 60px;
+    }
+
+    /* ── HEADER ── */
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 28px 0 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 32px;
+    }
+
+    .logo {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .logo-title {
+      font-family: var(--font-h);
+      font-size: 2.6rem;
+      letter-spacing: 2px;
+      color: var(--text);
+      line-height: 1;
+    }
+
+    .logo-title span { color: var(--accent); }
+
+    .logo-sub {
+      font-family: var(--font-m);
+      font-size: .72rem;
+      color: var(--muted);
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      margin-top: 4px;
+    }
+
+    .live-badge {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      background: rgba(62,207,142,.1);
+      border: 1px solid rgba(62,207,142,.25);
+      border-radius: 99px;
+      padding: 6px 14px;
+      font-family: var(--font-m);
+      font-size: .7rem;
+      color: var(--green);
+      letter-spacing: 1px;
+    }
+
+    .live-dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%,100% { opacity: 1; transform: scale(1); }
+      50%      { opacity: .4; transform: scale(1.3); }
+    }
+
+    /* ── TABS ── */
+    .nav-tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 28px;
+    }
+
+    .nav-tab {
+      font-family: var(--font-b);
+      font-size: .85rem;
+      font-weight: 600;
+      letter-spacing: .5px;
+      padding: 9px 22px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      transition: all .2s;
+    }
+
+    .nav-tab:hover { color: var(--text); border-color: var(--accent); }
+
+    .nav-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #000;
+    }
+
+    /* ── STUDENT VIEW ── */
+    #quiz-screen { animation: fadeUp .4s ease both; }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(18px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .quiz-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 36px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .quiz-card::before {
+      content: "";
+      position: absolute;
+      top: -60px; right: -60px;
+      width: 200px; height: 200px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(245,197,24,.08) 0%, transparent 70%);
+      pointer-events: none;
+    }
+
+    .quiz-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+
+    .q-counter {
+      font-family: var(--font-m);
+      font-size: .78rem;
+      color: var(--muted);
+      letter-spacing: 2px;
+    }
+
+    .score-live {
+      font-family: var(--font-m);
+      font-size: .78rem;
+      color: var(--accent);
+      letter-spacing: 1px;
+    }
+
+    /* progress bar */
+    .progress-track {
+      width: 100%;
+      height: 4px;
+      background: var(--border);
+      border-radius: 99px;
+      margin-bottom: 28px;
+      overflow: hidden;
+    }
+
+    #progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #f5a623);
+      border-radius: 99px;
+      transition: width .5s cubic-bezier(.4,0,.2,1);
+      width: 0%;
+    }
+
+    #q-text {
+      font-size: 1.3rem;
+      font-weight: 500;
+      line-height: 1.55;
+      margin-bottom: 28px;
+      color: var(--text);
+    }
+
+    #options-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    @media (max-width: 520px) { #options-grid { grid-template-columns: 1fr; } }
+
+    .opt-btn {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--surface2);
+      border: 1.5px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      color: var(--text);
+      font-family: var(--font-b);
+      font-size: .92rem;
+      cursor: pointer;
+      text-align: left;
+      transition: all .15s;
+    }
+
+    .opt-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: rgba(245,197,24,.06);
+      transform: translateY(-1px);
+    }
+
+    .opt-btn:disabled { cursor: default; }
+
+    .opt-btn.correct {
+      border-color: var(--green);
+      background: rgba(62,207,142,.1);
+      color: var(--green);
+    }
+
+    .opt-btn.wrong {
+      border-color: var(--accent2);
+      background: rgba(224,92,92,.1);
+      color: var(--accent2);
+    }
+
+    .opt-letter {
+      min-width: 28px; height: 28px;
+      border-radius: 8px;
+      background: var(--border);
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--font-m);
+      font-size: .75rem;
+      font-weight: 500;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .opt-btn.correct .opt-letter { background: var(--green); color: #000; }
+    .opt-btn.wrong   .opt-letter { background: var(--accent2); color: #fff; }
+
+    #next-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 15px;
+      background: var(--accent);
+      border: none;
+      border-radius: var(--radius);
+      font-family: var(--font-h);
+      font-size: 1.1rem;
+      letter-spacing: 2px;
+      color: #000;
+      cursor: pointer;
+      transition: opacity .2s, transform .15s;
+    }
+
+    #next-btn:hover { opacity: .88; transform: translateY(-1px); }
+
+    /* ── EMPTY / RESULT SCREENS ── */
+    .center-screen {
+      text-align: center;
+      padding: 60px 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      animation: fadeUp .4s ease both;
+    }
+
+    .big-label {
+      font-family: var(--font-h);
+      font-size: 5rem;
+      letter-spacing: 3px;
+      color: var(--accent);
+      line-height: 1;
+    }
+
+    .center-screen p {
+      color: var(--muted);
+      margin-top: 12px;
+      font-size: .95rem;
+    }
+
+    #score-frac {
+      font-family: var(--font-m);
+      font-size: .85rem;
+      color: var(--muted);
+      margin-top: 6px;
+      display: block;
+    }
+
+    #retry-btn {
+      margin-top: 28px;
+      padding: 13px 36px;
+      background: transparent;
+      border: 1.5px solid var(--accent);
+      border-radius: var(--radius);
+      color: var(--accent);
+      font-family: var(--font-h);
+      font-size: 1rem;
+      letter-spacing: 2px;
+      cursor: pointer;
+      transition: all .2s;
+    }
+
+    #retry-btn:hover { background: var(--accent); color: #000; }
+
+    /* ── ADMIN VIEW ── */
+    #admin-login {
+      max-width: 380px;
+      margin: 40px auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 36px;
+      text-align: center;
+      animation: fadeUp .3s ease both;
+    }
+
+    #admin-login h2 {
+      font-family: var(--font-h);
+      font-size: 1.8rem;
+      letter-spacing: 2px;
+      margin-bottom: 6px;
+    }
+
+    #admin-login p {
+      
